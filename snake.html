@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>贪吃蛇</title>
+<style>
+  *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    background: #0f0f1a;
+    color: #e0e0e0;
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    overflow: hidden;
+    touch-action: manipulation;
+  }
+
+  .game-container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 20px;
+    padding: 16px;
+  }
+
+  /* ── Score Panel ── */
+  .score-panel {
+    display: flex;
+    gap: 32px;
+    align-items: center;
+    font-size: 16px;
+  }
+  .score-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: #aaa;
+  }
+  .score-item .icon { font-size: 20px; }
+  .score-item .value {
+    font-size: 24px;
+    font-weight: 700;
+    color: #fff;
+    font-variant-numeric: tabular-nums;
+    min-width: 40px;
+    text-align: center;
+  }
+  .score-item .value.new-record {
+    color: #ffd43b;
+    animation: recordPulse 0.6s ease-in-out 3;
+  }
+  @keyframes recordPulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.2); }
+  }
+
+  /* ── Canvas ── */
+  .canvas-wrapper {
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: 0 0 60px rgba(81, 207, 102, 0.08), 0 8px 32px rgba(0,0,0,0.5);
+    border: 1px solid rgba(255,255,255,0.08);
+    line-height: 0;
+    position: relative;
+    background: #0f0f23;
+  }
+
+  canvas {
+    display: block;
+    max-width: 92vw;
+    max-height: 92vw;
+    height: auto;
+  }
+
+  /* ── Hint ── */
+  .hint {
+    font-size: 13px;
+    color: #666;
+    letter-spacing: 0.5px;
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .hint kbd {
+    display: inline-block;
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 4px;
+    padding: 2px 7px;
+    font-size: 12px;
+    font-family: inherit;
+    color: #aaa;
+  }
+
+  @media (max-width: 440px) {
+    .game-container { gap: 14px; padding: 10px; }
+    .score-panel { gap: 20px; font-size: 14px; }
+    .score-item .value { font-size: 20px; }
+    .hint { font-size: 11px; gap: 10px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="game-container">
+  <!-- Score Panel -->
+  <div class="score-panel">
+    <div class="score-item">
+      <span class="icon">🍎</span>
+      <span>分数</span>
+      <span class="value" id="score">0</span>
+    </div>
+    <div class="score-item">
+      <span class="icon">🏆</span>
+      <span>最高</span>
+      <span class="value" id="high-score">0</span>
+    </div>
+  </div>
+
+  <!-- Game Canvas -->
+  <div class="canvas-wrapper">
+    <canvas id="game-canvas"></canvas>
+  </div>
+
+  <!-- Controls Hint -->
+  <div class="hint">
+    <span><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> 或 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>
+    <span><kbd>空格</kbd> 暂停</span>
+  </div>
+</div>
+
+<script>
+(function() {
+  // ── Constants ──
+  const COLS = 20;
+  const ROWS = 20;
+  const CELL = 20;           // native cell size (400 / 20)
+  const CANVAS_SIZE = COLS * CELL; // 400
+  const DIR = {
+    up:    { x:  0, y: -1 },
+    down:  { x:  0, y:  1 },
+    left:  { x: -1, y:  0 },
+    right: { x:  1, y:  0 },
+  };
+
+  // ── DOM refs ──
+  const canvas   = document.getElementById('game-canvas');
+  const ctx      = canvas.getContext('2d');
+  const $score   = document.getElementById('score');
+  const $high    = document.getElementById('high-score');
+
+  // Set canvas native resolution
+  canvas.width  = CANVAS_SIZE;
+  canvas.height = CANVAS_SIZE;
+
+  // ── Game state ──
+  let snake        = [];
+  let food         = { x: 0, y: 0 };
+  let direction    = { ...DIR.right };
+  let nextDir      = { ...DIR.right };
+  let score        = 0;
+  let highScore    = 0;
+  let gameState    = 'idle';  // idle | playing | paused | over
+  let particles    = [];
+  let moveInterval = 150;     // ms between moves
+  let lastMoveTime = 0;
+  let foodEaten    = 0;       // food eaten in this game
+  let animFrameId  = null;
+  let animTime     = 0;       // running time for animations
+
+  // ── High score persistence ──
+  function loadHighScore() {
+    try {
+      highScore = parseInt(localStorage.getItem('snake-high-score') || '0', 10) || 0;
+    } catch (_) { highScore = 0; }
+    $high.textContent = highScore;
+  }
+  function saveHighScore() {
+    try { localStorage.setItem('snake-high-score', String(highScore)); } catch (_) {}
+  }
+  loadHighScore();
+
+  // ── Helpers ──
+  function randomCell() {
+    return {
+      x: Math.floor(Math.random() * COLS),
+      y: Math.floor(Math.random() * ROWS),
+    };
+  }
+
+  function cellOccupied(pos) {
+    return snake.some(seg => seg.x === pos.x && seg.y === pos.y);
+  }
+
+  function spawnFood() {
+    let pos;
+    do { pos = randomCell(); } while (cellOccupied(pos));
+    food = pos;
+  }
+
+  function initSnake() {
+    snake = [
+      { x: 10, y: 10 }, // head
+      { x:  9, y: 10 },
+      { x:  8, y: 10 },
+    ];
+  }
+
+  function setDirection(dirKey) {
+    // Prevent 180° reversal
+    if (dirKey === 'up'    && direction.y ===  1) return;
+    if (dirKey === 'down'  && direction.y === -1) return;
+    if (dirKey === 'left'  && direction.x ===  1) return;
+    if (dirKey === 'right' && direction.x === -1) return;
+    nextDir = { ...DIR[dirKey] };
+  }
+
+  // ── Particles ──
+  function spawnParticles(gx, gy) {
+    const cx = gx * CELL + CELL / 2;
+    const cy = gy * CELL + CELL / 2;
+    const count = 14 + Math.floor(Math.random() * 8);
+    const colors = ['#ff6b6b', '#ffd43b', '#ff922b', '#ff8787', '#ffe066'];
+    for (let i = 0; i < count; i++) {
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.8;
+      const speed = 1.5 + Math.random() * 4;
+      particles.push({
+        x: cx, y: cy,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life: 18 + Math.random() * 22,
+        maxLife: 40,
+        color: colors[Math.floor(Math.random() * colors.length)],
+        size: 2 + Math.random() * 4,
+      });
+    }
+  }
+
+  function updateParticles() {
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.life--;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  function drawParticles() {
+    for (const p of particles) {
+      const alpha = Math.max(0, p.life / p.maxLife);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = p.color;
+      ctx.shadowColor = p.color;
+      ctx.shadowBlur = 4;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size * alpha, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // ── Render ──
+  function drawGrid() {
+    // Subtle dot grid
+    ctx.fillStyle = 'rgba(255,255,255,0.03)';
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        ctx.beginPath();
+        ctx.arc(c * CELL + CELL/2, r * CELL + CELL/2, 1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  function drawFood() {
+    const cx = food.x * CELL + CELL / 2;
+    const cy = food.y * CELL + CELL / 2;
+    // Pulse radius
+    const pulse = 1 + 0.18 * Math.sin(animTime * 0.008);
+    const r = (CELL / 2 - 2) * pulse;
+
+    // Glow
+    ctx.save();
+    ctx.shadowColor = '#ff6b6b';
+    ctx.shadowBlur = 10 + 4 * Math.sin(animTime * 0.008);
+
+    // Outer
+    ctx.fillStyle = '#ff6b6b';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Highlight
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.25, cy - r * 0.3, r * 0.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawSnake() {
+    const len = snake.length;
+    for (let i = len - 1; i >= 0; i--) {
+      const seg = snake[i];
+      const x = seg.x * CELL;
+      const y = seg.y * CELL;
+      const pad = 1.5; // gap between segments
+      const size = CELL - pad * 2;
+
+      // Color gradient: head bright → tail darker
+      const t = len > 1 ? i / (len - 1) : 0;
+      const r = Math.round(30 + t * 15);
+      const g = Math.round(180 - t * 60);
+      const b = Math.round(80 - t * 30);
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+
+      // Rounded rect
+      const rx = x + pad;
+      const ry = y + pad;
+      const radius = 5;
+      ctx.beginPath();
+      ctx.moveTo(rx + radius, ry);
+      ctx.lineTo(rx + size - radius, ry);
+      ctx.quadraticCurveTo(rx + size, ry, rx + size, ry + radius);
+      ctx.lineTo(rx + size, ry + size - radius);
+      ctx.quadraticCurveTo(rx + size, ry + size, rx + size - radius, ry + size);
+      ctx.lineTo(rx + radius, ry + size);
+      ctx.quadraticCurveTo(rx, ry + size, rx, ry + size - radius);
+      ctx.lineTo(rx, ry + radius);
+      ctx.quadraticCurveTo(rx, ry, rx + radius, ry);
+      ctx.closePath();
+      ctx.fill();
+
+      // Subtle inner shine on each segment
+      if (i === 0) {
+        // Head: draw eyes
+        const hx = x + CELL / 2;
+        const hy = y + CELL / 2;
+        ctx.fillStyle = '#fff';
+        let ex1, ey1, ex2, ey2;
+        if (direction.x === 1) {
+          ex1 = hx + 3; ey1 = hy - 4; ex2 = hx + 3; ey2 = hy + 4;
+        } else if (direction.x === -1) {
+          ex1 = hx - 3; ey1 = hy - 4; ex2 = hx - 3; ey2 = hy + 4;
+        } else if (direction.y === -1) {
+          ex1 = hx - 4; ey1 = hy - 3; ex2 = hx + 4; ey2 = hy - 3;
+        } else {
+          ex1 = hx - 4; ey1 = hy + 3; ex2 = hx + 4; ey2 = hy + 3;
+        }
+        ctx.beginPath();
+        ctx.arc(ex1, ey1, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(ex2, ey2, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        // Pupils
+        ctx.fillStyle = '#111';
+        ctx.beginPath();
+        ctx.arc(ex1 + direction.x * 0.8, ey1 + direction.y * 0.8, 1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(ex2 + direction.x * 0.8, ey2 + direction.y * 0.8, 1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  function drawOverlay(title, subtitle, isPaused) {
+    ctx.save();
+    // Dark overlay
+    ctx.fillStyle = 'rgba(15, 15, 26, 0.82)';
+    ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+
+    // Title
+    ctx.fillStyle = isPaused ? '#aaa' : '#ff6b6b';
+    ctx.font = 'bold 36px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(title, CANVAS_SIZE / 2, CANVAS_SIZE / 2 - 20);
+
+    // Subtitle
+    ctx.fillStyle = '#888';
+    ctx.font = '15px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText(subtitle, CANVAS_SIZE / 2, CANVAS_SIZE / 2 + 28);
+
+    ctx.restore();
+  }
+
+  function render() {
+    ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+
+    // BG fill
+    ctx.fillStyle = '#0f0f23';
+    ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+
+    drawGrid();
+    drawFood();
+    drawSnake();
+    drawParticles();
+
+    if (gameState === 'paused') {
+      drawOverlay('暂停中', '按空格键继续', true);
+    } else if (gameState === 'over') {
+      const isNewRecord = score >= highScore && score > 0;
+      const title = isNewRecord ? '🎉 新纪录！' : '游戏结束';
+      drawOverlay(title, `得分: ${score}  |  按空格键重新开始`, false);
+    } else if (gameState === 'idle') {
+      drawOverlay('🐍 贪吃蛇', '按空格键开始', true);
+    }
+  }
+
+  // ── Game Logic ──
+  function moveSnake() {
+    direction = { ...nextDir };
+    const head = snake[0];
+    const newHead = { x: head.x + direction.x, y: head.y + direction.y };
+
+    // Wall collision
+    if (newHead.x < 0 || newHead.x >= COLS || newHead.y < 0 || newHead.y >= ROWS) {
+      return endGame();
+    }
+
+    // Self collision (check against all body except tail, since tail will move)
+    // But if we're about to eat food, tail stays — check all
+    const willEat = (newHead.x === food.x && newHead.y === food.y);
+    const checkBody = willEat ? snake : snake.slice(0, -1);
+    if (checkBody.some(seg => seg.x === newHead.x && seg.y === newHead.y)) {
+      return endGame();
+    }
+
+    // Move: add head
+    snake.unshift(newHead);
+
+    // Eat or move tail
+    if (willEat) {
+      score += 10;
+      foodEaten++;
+      $score.textContent = score;
+
+      // Speed up every 5 food
+      if (foodEaten % 5 === 0 && moveInterval > 60) {
+        moveInterval = Math.max(60, moveInterval - 10);
+      }
+
+      spawnParticles(food.x, food.y);
+      spawnFood();
+    } else {
+      snake.pop();
+    }
+  }
+
+  function endGame() {
+    gameState = 'over';
+    particles = [];
+    // Check high score
+    if (score > highScore) {
+      highScore = score;
+      saveHighScore();
+      $high.textContent = highScore;
+      $high.classList.add('new-record');
+      setTimeout(() => $high.classList.remove('new-record'), 2000);
+    }
+    render();
+  }
+
+  function resetGame() {
+    snake = [];
+    initSnake();
+    direction = { ...DIR.right };
+    nextDir = { ...DIR.right };
+    score = 0;
+    foodEaten = 0;
+    moveInterval = 150;
+    lastMoveTime = 0;
+    particles = [];
+    $score.textContent = '0';
+    $high.classList.remove('new-record');
+    spawnFood();
+  }
+
+  function startGame() {
+    resetGame();
+    gameState = 'playing';
+    lastMoveTime = performance.now();
+  }
+
+  // ── Game Loop ──
+  function gameLoop(timestamp) {
+    animFrameId = requestAnimationFrame(gameLoop);
+    animTime = timestamp;
+
+    if (gameState === 'playing') {
+      // Update particles (continuous, even between moves)
+      updateParticles();
+
+      // Time-based movement
+      if (timestamp - lastMoveTime >= moveInterval) {
+        moveSnake();
+        lastMoveTime = timestamp;
+        if (gameState !== 'playing') {
+          // Game just ended — render final frame
+          render();
+          return;
+        }
+      }
+    }
+
+    render();
+  }
+
+  // ── Input Handling ──
+  document.addEventListener('keydown', (e) => {
+    // Prevent scrolling for game keys
+    const gameKeys = ['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space',
+                       'KeyW','KeyA','KeyS','KeyD'];
+    if (gameKeys.includes(e.code)) {
+      e.preventDefault();
+    }
+
+    switch (e.code) {
+      case 'ArrowUp':    case 'KeyW': setDirection('up');    break;
+      case 'ArrowDown':  case 'KeyS': setDirection('down');  break;
+      case 'ArrowLeft':  case 'KeyA': setDirection('left');  break;
+      case 'ArrowRight': case 'KeyD': setDirection('right'); break;
+      case 'Space':
+        if (gameState === 'idle' || gameState === 'over') {
+          startGame();
+        } else if (gameState === 'playing') {
+          gameState = 'paused';
+        } else if (gameState === 'paused') {
+          gameState = 'playing';
+          lastMoveTime = performance.now();
+        }
+        break;
+    }
+  });
+
+  // ── Touch / Swipe ──
+  let touchStartX = 0, touchStartY = 0;
+  canvas.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    touchStartX = e.touches[0].clientX;
+    touchStartY = e.touches[0].clientY;
+  }, { passive: false });
+
+  canvas.addEventListener('touchend', (e) => {
+    e.preventDefault();
+    if (gameState === 'idle' || gameState === 'over') {
+      startGame();
+      return;
+    }
+    if (gameState === 'paused') {
+      gameState = 'playing';
+      lastMoveTime = performance.now();
+      return;
+    }
+    const dx = e.changedTouches[0].clientX - touchStartX;
+    const dy = e.changedTouches[0].clientY - touchStartY;
+    const minSwipe = 25;
+    if (Math.abs(dx) < minSwipe && Math.abs(dy) < minSwipe) return; // tap, not swipe
+    if (Math.abs(dx) > Math.abs(dy)) {
+      setDirection(dx > 0 ? 'right' : 'left');
+    } else {
+      setDirection(dy > 0 ? 'down' : 'up');
+    }
+  }, { passive: false });
+
+  // Also allow tapping canvas to start/pause
+  canvas.addEventListener('click', () => {
+    if (gameState === 'idle' || gameState === 'over') {
+      startGame();
+    } else if (gameState === 'paused') {
+      gameState = 'playing';
+      lastMoveTime = performance.now();
+    }
+  });
+
+  // ── Init ──
+  initSnake();
+  spawnFood();
+  render();
+
+  // Start the animation loop
+  animFrameId = requestAnimationFrame(gameLoop);
+
+  console.log('🐍 贪吃蛇已就绪');
+  console.log('  方向键 / WASD = 移动');
+  console.log('  空格键 = 开始 / 暂停');
+  console.log('  点击画布 = 开始 / 继续');
+  console.log('  移动端滑动 = 控制方向');
+})();
+</script>
+
+</body>
+</html>
